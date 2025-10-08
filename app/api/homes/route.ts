@@ -1,55 +1,99 @@
-import { NextResponse } from "next/server"
-import { dbConnect } from "@/lib/mongodb"
-import Home from "@/models/home"
+import { NextResponse } from "next/server";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import {
+  DynamoDBDocumentClient,
+  ScanCommand,
+  PutCommand,
+} from "@aws-sdk/lib-dynamodb";
+
+const dynamoClient = new DynamoDBClient({
+  region: process.env.AWS_REGION!,
+  credentials: {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+  },
+});
+
+const docClient = DynamoDBDocumentClient.from(dynamoClient);
 
 export async function GET(req: Request) {
   try {
-    await dbConnect()
-    const { searchParams } = new URL(req.url)
-    const location = searchParams.get("location") || undefined
-    const sort = searchParams.get("sort") || undefined
+    const { searchParams } = new URL(req.url);
+    const location = searchParams.get("location");
+    const sort = searchParams.get("sort");
 
-    const query: any = {}
+    const data = await docClient.send(
+      new ScanCommand({ TableName: process.env.DYNAMO_HOMES_TABLE! })
+    );
+    let homes = data.Items || [];
+
     if (location) {
-      query.location = { $regex: location, $options: "i" }
+      const locLower = location.toLowerCase();
+      homes = homes.filter((h) => h.location?.toLowerCase().includes(locLower));
     }
 
-    const sortObj: any = {}
     if (sort === "price") {
-      sortObj.price = 1
+      homes.sort((a, b) => (a.price || 0) - (b.price || 0));
     } else if (sort === "date") {
-      sortObj.dateListed = -1
+      homes.sort(
+        (a, b) =>
+          new Date(b.dateListed || 0).getTime() -
+          new Date(a.dateListed || 0).getTime()
+      );
     } else {
-      sortObj.createdAt = -1 // sensible default: newest first
+      homes.sort(
+        (a, b) =>
+          new Date(b.createdAt || 0).getTime() -
+          new Date(a.createdAt || 0).getTime()
+      );
     }
 
-    const homes = await Home.find(query).sort(sortObj).lean()
-    return NextResponse.json(homes)
+    return NextResponse.json(homes);
   } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Failed to fetch homes" }, { status: 500 })
+    console.error("Error fetching homes:", err);
+    return NextResponse.json(
+      { error: err?.message || "Failed to fetch homes" },
+      { status: 500 }
+    );
   }
 }
 
 export async function POST(req: Request) {
   try {
-    await dbConnect()
-    const { title, price, location, dateListed, s3Key, s3Url } = await req.json()
+    const body = await req.json();
+    const { title, price, location, dateListed, s3Key, s3Url } = body;
 
     if (!title || !price || !location || !dateListed || !s3Key || !s3Url) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 })
+      return NextResponse.json(
+        { error: "Missing required fields" },
+        { status: 400 }
+      );
     }
 
-    const doc = await Home.create({
+    const home = {
+      id: crypto.randomUUID(),
       title,
       price: Number(price),
       location,
       dateListed,
       s3Key,
       s3Url,
-    })
+      createdAt: new Date().toISOString(),
+    };
 
-    return NextResponse.json(doc, { status: 201 })
+    await docClient.send(
+      new PutCommand({
+        TableName: process.env.DYNAMO_HOMES_TABLE!,
+        Item: home,
+      })
+    );
+
+    return NextResponse.json(home, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Failed to save home" }, { status: 500 })
+    console.error("Error saving home:", err);
+    return NextResponse.json(
+      { error: err?.message || "Failed to save home" },
+      { status: 500 }
+    );
   }
 }

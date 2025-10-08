@@ -1,16 +1,43 @@
 import Link from "next/link";
-import home from "@/models/home";
-import { dbConnect } from "@/lib/mongodb";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
+
+// --- Setup DynamoDB client ---
+const dynamoClient = new DynamoDBClient({
+  region: process.env.AWS_REGION!,
+  credentials: {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+  },
+});
+
+const docClient = DynamoDBDocumentClient.from(dynamoClient);
 
 export default async function HomePage() {
-  await dbConnect();
+  // --- Fetch latest homes from DynamoDB ---
+  let featuredHomes: any[] = [];
 
-  // Fetch the latest 3 homes
-  const featuredHomes = await home
-    .find()
-    .sort({ createdAt: -1 })
-    .limit(3)
-    .lean();
+  try {
+    const result = await docClient.send(
+      new ScanCommand({
+        TableName: process.env.DYNAMO_HOMES_TABLE || "Homes",
+      })
+    );
+
+    featuredHomes = result.Items || [];
+
+    // Sort newest first by createdAt (descending)
+    featuredHomes.sort(
+      (a, b) =>
+        new Date(b.createdAt || 0).getTime() -
+        new Date(a.createdAt || 0).getTime()
+    );
+
+    // Take only top 3
+    featuredHomes = featuredHomes.slice(0, 3);
+  } catch (err) {
+    console.error("Error fetching homes:", err);
+  }
 
   return (
     <main className="min-h-dvh bg-neutral-950 text-neutral-100">
@@ -41,7 +68,7 @@ export default async function HomePage() {
           </div>
         </div>
 
-        {/* Featured Homes from MongoDB */}
+        {/* Featured Homes from DynamoDB */}
         <div className="mt-12">
           {featuredHomes.length === 0 ? (
             <p className="text-center text-neutral-400">No homes to show</p>
@@ -49,7 +76,7 @@ export default async function HomePage() {
             <div className="grid gap-6 md:grid-cols-3">
               {featuredHomes.map((home: any) => (
                 <div
-                  key={home._id.toString()}
+                  key={home.id}
                   className="rounded-lg border border-neutral-800 bg-neutral-900 p-5 hover:border-neutral-700"
                 >
                   <img
@@ -63,7 +90,7 @@ export default async function HomePage() {
                       {home.location} • Listed: {home.dateListed}
                     </p>
                     <p className="text-sm font-semibold text-orange-500">
-                      ${home.price.toLocaleString()}
+                      ${Number(home.price).toLocaleString()}
                     </p>
                   </div>
                   <div className="mt-4">
